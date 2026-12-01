@@ -1,33 +1,43 @@
-"""Form on the MLB player cards: the 14-day window, the minimum sample and the pitcher sign."""
+"""Form on the MLB player cards: last 10 games or 3 appearances against the season, anchored on the player's own games."""
 from datetime import date, timedelta
 
 import pandas as pd
 import pytest
 
-from v2.form import MIN_SAMPLE, WINDOW_DAYS, form
+from v2.form import BATTER_GAMES, PITCHER_APPEARANCES, form
 
-AS_OF = date(2026, 7, 31)
-START = AS_OF - timedelta(days=WINDOW_DAYS)
-
-
-def _pas(batter: int, pitcher: int, day: date, n: int, rv: float) -> list[dict]:
-    return [{"date": day, "batter": batter, "pitcher": pitcher, "rv": rv} for _ in range(n)]
+LAST_DAY = date(2026, 9, 27)
+AS_OF = date(2026, 12, 1)  # the offseason: the window still reaches back to each player's last games
 
 
-def test_form_window_minimum_and_pitcher_sign():
+def _games(batter: int, pitcher: int, days: list[date], pa: int, rv: float, first_pk: int) -> list[dict]:
+    return [{"date": d, "game_pk": first_pk + i, "batter": batter, "pitcher": pitcher, "rv": rv}
+            for i, d in enumerate(days) for _ in range(pa)]
+
+
+def _days(n: int, last: date) -> list[date]:
+    return [last - timedelta(days=n - 1 - i) for i in range(n)]
+
+
+def test_form_windows_offseason_anchor_and_pitcher_sign():
     rows = (
-        # Batter 1 against pitcher 9: 40 PA at 0 before the window, 20 at +0.1 on its first day, and the as-of
-        # day's games, which the window must not see.
-        _pas(1, 9, START - timedelta(days=1), 40, 0.0) + _pas(1, 9, START, MIN_SAMPLE, 0.1)
-        + _pas(1, 9, AS_OF, 50, 5.0)
-        # Batter 2: one short of the minimum in the window.
-        + _pas(2, 8, START - timedelta(days=5), 40, 0.0) + _pas(2, 8, AS_OF - timedelta(days=1), MIN_SAMPLE - 1, 0.1)
-        # Batter 3: a call-up whose whole season is the window.
-        + _pas(3, 8, START + timedelta(days=2), 30, 0.1)
+        # Batter 1 against pitcher 9: 10 early games at 0, then 10 at +0.1 ending with the season.
+        _games(1, 9, _days(BATTER_GAMES, LAST_DAY - timedelta(days=40)), 4, 0.0, 100)
+        + _games(1, 9, _days(BATTER_GAMES, LAST_DAY), 4, 0.1, 200)
+        # Batter 2: exactly 10 games, so the window is his whole season. Pitcher 8 faces him in each.
+        + _games(2, 8, _days(BATTER_GAMES, LAST_DAY), 4, 0.1, 300)
+        # Pitcher 7: exactly 3 appearances, his whole season.
+        + _games(3, 7, _days(PITCHER_APPEARANCES, LAST_DAY), 4, 0.1, 500)
+        # A game dated on as_of itself is not yet part of the window.
+        + _games(1, 9, [AS_OF], 4, 5.0, 400)
     )
     out = form(pd.DataFrame(rows), AS_OF).set_index(["player_id", "role"])["form"]
-    # 100 x (window 0.1 - season 2/60): +6.7 runs per 100 PA for the batter, -6.7 per 100 batters faced for his
-    # pitcher, whose hot stretch for the hitters is a cold one for him.
-    assert out[(1, "bat")] == pytest.approx(6.7)
-    assert out[(9, "pit")] == pytest.approx(-6.7)
-    assert (2, "bat") not in out and (3, "bat") not in out
+    # Batter 1: 100 x (0.1 - 0.05) = +5.0 runs per 100 PA.
+    assert out[(1, "bat")] == pytest.approx(5.0)
+    assert (2, "bat") not in out
+    # Pitcher 9 pitched in all 20 of batter 1's games; his last 3 at +0.1 against a season of 0.05 is a cold
+    # stretch for him: -5.0 per 100 batters faced.
+    assert out[(9, "pit")] == pytest.approx(-5.0)
+    # Pitcher 8 has 10 appearances, more than his 3, all at the same rate: form 0.
+    assert out[(8, "pit")] == pytest.approx(0.0)
+    assert (7, "pit") not in out
