@@ -111,6 +111,14 @@ jobs:
           PYTHONPATH: "."
         run: python -m v2.players.score --as-of "$(date -u +%F)"
 
+      # After the grades, which republish player_values with form null. Writes only changed rows (none out of season).
+      - name: Publish player form (last 14 days against the season)
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PYTHONPATH: "."
+        run: timeout --preserve-status 5m python -m v2.form --as-of "$(date -u +%F)"
+
       - name: Refresh prospect feeds for the scoring window (time-boxed, resumes across runs)
         continue-on-error: true
         env:
