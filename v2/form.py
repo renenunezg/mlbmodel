@@ -1,8 +1,9 @@
 """Form on the MLB player cards: a player's latest games against his own season, in runs per 100 plate appearances.
 
 ``form`` for a batter = run value per 100 plate appearances over his last 10 games minus the same rate over his
-whole season; for a pitcher, over his last 3 appearances per 100 batters faced, with the sign flipped so positive is
-a hot stretch on every card. A plate appearance's run value is Statcast's ``delta_run_exp`` summed over its pitches
+whole season. For a pitcher it is per 100 batters faced with the sign flipped, so positive is a hot stretch on every
+card: a starter over his last 3 appearances, a reliever over his last 5 or as many more as it takes to reach 20
+batters faced. A plate appearance's run value is Statcast's ``delta_run_exp`` summed over its pitches
 (the change in the batting team's run expectancy). A pitcher's card (position group SP or RP) shows his pitching form
 and every other card his batting form.
 
@@ -11,11 +12,11 @@ latest games, so out of season the cards show how his season ended. Form is null
 in the season than the window holds (the stretch would be his whole season, so there is nothing to compare it with).
 Games are ordered by date, then by game_pk within a doubleheader.
 
-There is no plate-appearance minimum. Ten games give 20 or more plate appearances to 96% of 2026 hitters (median 34),
-so a 20 PA floor would change almost nothing. Three relief appearances are usually 10 to 19 batters faced, so a
-floor would remove almost every reliever. A reliever's form is the noisiest on the board (one plate appearance has
-a run value SD of 0.44 runs, about 13 runs per 100 over 12 batters): it describes his last three outings and is not
-a forecast.
+Ten games give 20 or more plate appearances to 96% of 2026 hitters (median 34) and three starts about 60 batters
+faced, so neither needs a floor. Three relief appearances are usually 10 to 19 batters faced, where one plate
+appearance's run value SD of 0.44 runs makes the rate swing by about 11 runs per 100 on luck alone and one bad outing
+decides it (Rene's call, 2026-12-01: last 5 appearances, extended to 20 batters faced). Form describes a stretch; it
+is not a forecast.
 
 Runs in ``players.yml`` after the grades (which republish ``player_values`` with ``form`` null), and writes only the
 rows whose value changed, so an unchanged board (the offseason) costs no write and no site revalidation.
@@ -43,7 +44,9 @@ from v2.players.inputs import STATCAST_DIR
 log = logging.getLogger(__name__)
 
 BATTER_GAMES = 10
-PITCHER_APPEARANCES = 3
+STARTER_APPEARANCES = 3
+RELIEVER_APPEARANCES = 5
+RELIEVER_MIN_BF = 20
 PITCHER_GROUPS = {"SP", "RP"}
 SCHEDULE_URL = "https://statsapi.mlb.com/api/v1/schedule"
 COLUMNS = ["game_type", "game_date", "game_pk", "at_bat_number", "batter", "pitcher", "events", "delta_run_exp"]
@@ -61,21 +64,33 @@ def plate_appearances(pitches: pd.DataFrame) -> pd.DataFrame:
     return pa[["date", "game_pk", "batter", "pitcher", "rv"]]
 
 
-def form(pas: pd.DataFrame, as_of: date) -> pd.DataFrame:
-    """Rows (player_id, role, form, window_n) for every batter and pitcher with more games than his window."""
+def _window(pas: pd.DataFrame, actor: str, games: int, min_n: int, sign: float) -> pd.Series:
+    """Form by player: his last ``games`` games, extended back until they hold ``min_n`` plate appearances, against
+    his season. Players whose window would be his whole season are left out."""
+    g = (pas.groupby([actor, "game_pk"]).agg(date=("date", "first"), n=("rv", "size"), rv=("rv", "sum"))
+         .reset_index().sort_values(["date", "game_pk"], ascending=False))
+    by = g.groupby(actor)
+    g["back"] = by.cumcount()
+    g["n_before"] = by["n"].cumsum() - g["n"]
+    total = by[["n", "rv"]].sum().assign(games=by.size())
+    in_window = g[(g["back"] < games) | (g["n_before"] < min_n)]
+    win = in_window.groupby(actor)[["n", "rv"]].sum().assign(games=in_window.groupby(actor).size())
+    win = win[win["games"] < total["games"].reindex(win.index)]
+    value = sign * 100 * (win["rv"] / win["n"] - (total["rv"] / total["n"]).reindex(win.index))
+    value.index = value.index.astype("int64")
+    return value.round(1)
+
+
+def form(pas: pd.DataFrame, as_of: date, relievers: set[int]) -> pd.DataFrame:
+    """Rows (player_id, role, form): batting form for every batter and pitching form for every pitcher, the pitcher
+    window chosen by whether ``relievers`` holds him (his card's position group)."""
     season = pas[pas["date"] < as_of]
-    parts = []
-    for role, actor, sign, games in (("bat", "batter", 1.0, BATTER_GAMES), ("pit", "pitcher", -1.0, PITCHER_APPEARANCES)):
-        g = (season.groupby([actor, "game_pk"]).agg(date=("date", "first"), n=("rv", "size"), rv=("rv", "sum"))
-             .reset_index().sort_values(["date", "game_pk"], ascending=False))
-        g["back"] = g.groupby(actor).cumcount()
-        total = g.groupby(actor)[["n", "rv"]].sum().assign(games=g.groupby(actor).size())
-        win = g[g["back"] < games].groupby(actor)[["n", "rv"]].sum()
-        win = win[total["games"].reindex(win.index) > games]
-        value = sign * 100 * (win["rv"] / win["n"] - (total["rv"] / total["n"]).reindex(win.index))
-        parts.append(pd.DataFrame({"player_id": win.index.astype("int64"), "role": role,
-                                   "form": value.round(1).to_numpy(), "window_n": win["n"].to_numpy()}))
-    return pd.concat(parts, ignore_index=True)
+    bat = _window(season, "batter", BATTER_GAMES, 0, 1.0)
+    starters = _window(season, "pitcher", STARTER_APPEARANCES, 0, -1.0)
+    rel = _window(season, "pitcher", RELIEVER_APPEARANCES, RELIEVER_MIN_BF, -1.0)
+    pit = pd.concat([starters[~starters.index.isin(relievers)], rel[rel.index.isin(relievers)]])
+    return pd.concat([pd.DataFrame({"player_id": s.index, "role": role, "form": s.to_numpy()})
+                      for role, s in (("bat", bat), ("pit", pit))], ignore_index=True)
 
 
 def latest_final_date(start: date, end: date) -> date | None:
@@ -145,7 +160,8 @@ def main() -> None:
     args = parser.parse_args()
     setup_logging()
     published = live()
-    values = card_form(published, form(season_plate_appearances(args.as_of), args.as_of))
+    relievers = set(published.loc[published["position_group"].eq("RP"), "player_id"].astype("int64"))
+    values = card_form(published, form(season_plate_appearances(args.as_of), args.as_of, relievers))
     log.info(f"form as of {args.as_of}: {values.notna().sum()} of {len(values)} published players have one")
     updates = changed(published.set_index(published["player_id"].astype("int64"))["form"], values)
     if args.no_write:
