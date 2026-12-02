@@ -53,7 +53,7 @@ COLUMNS = ["game_type", "game_date", "game_pk", "at_bat_number", "batter", "pitc
 
 
 def plate_appearances(pitches: pd.DataFrame) -> pd.DataFrame:
-    """One row per completed plate appearance: (date, game_pk, batter, pitcher, rv) with rv in batting-team runs."""
+    """One row per completed plate appearance: (date, game_pk, at_bat_number, batter, pitcher, rv), rv in batting-team runs."""
     p = pitches.assign(delta_run_exp=pd.to_numeric(pitches["delta_run_exp"], errors="coerce"),
                        done=pitches["events"].notna())
     pa = p.groupby(["game_pk", "at_bat_number"]).agg(
@@ -61,7 +61,7 @@ def plate_appearances(pitches: pd.DataFrame) -> pd.DataFrame:
         rv=("delta_run_exp", "sum"), done=("done", "any"))
     pa = pa[pa["done"]].reset_index()
     pa["date"] = pd.to_datetime(pa["date"]).dt.date
-    return pa[["date", "game_pk", "batter", "pitcher", "rv"]]
+    return pa[["date", "game_pk", "at_bat_number", "batter", "pitcher", "rv"]]
 
 
 def _window(pas: pd.DataFrame, actor: str, games: int, min_n: int, sign: float) -> pd.Series:
@@ -132,9 +132,9 @@ def card_form(population: pd.DataFrame, values: pd.DataFrame) -> pd.Series:
                      index=population["player_id"].astype("int64").to_numpy(), name="form")
 
 
-def live() -> pd.DataFrame:
+def live(table: str = "player_values") -> pd.DataFrame:
     with engine.connect() as conn:
-        return pd.read_sql(text("SELECT player_id, position_group, form FROM player_values"), conn)
+        return pd.read_sql(text(f"SELECT player_id, position_group, form FROM {table}"), conn)
 
 
 def changed(current: pd.Series, new: pd.Series) -> pd.Series:
@@ -144,13 +144,13 @@ def changed(current: pd.Series, new: pd.Series) -> pd.Series:
     return new[~both_null & ~np.isclose(current.fillna(np.inf), new.fillna(np.inf), rtol=0, atol=0.05)]
 
 
-def publish(updates: pd.Series) -> None:
+def publish(updates: pd.Series, table: str = "player_values") -> None:
     rows = [{"player_id": int(pid), "form": None if pd.isna(v) else float(v)} for pid, v in updates.items()]
     with engine.begin() as conn:
-        conn.execute(text("UPDATE player_values p SET form = i.form FROM jsonb_to_recordset(CAST(:rows AS jsonb)) "
+        conn.execute(text(f"UPDATE {table} p SET form = i.form FROM jsonb_to_recordset(CAST(:rows AS jsonb)) "
                           "AS i(player_id bigint, form numeric) WHERE p.player_id = i.player_id"),
                      {"rows": json.dumps(rows)})
-    log.info(f"updated form on {len(rows)} player_values rows")
+    log.info(f"updated form on {len(rows)} {table} rows")
 
 
 def main() -> None:

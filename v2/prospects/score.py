@@ -4,8 +4,8 @@ Reads the feed tables for the scoring window (this season and the two before), h
 roster history for players new to the cache and refreshes the few whose eligibility can still move
 (an open entry with an MLB club), builds the snapshot as of the date, predicts per pool on the rows
 above the floor, maps peak WAR onto the MLB grade scale, prices the control years, summarizes the
-traits, attaches per-pitch stuff for tracked pitchers (independent of the grade), and publishes when
-the published columns changed. Rows under the floor are published
+traits, attaches per-pitch stuff for tracked pitchers (independent of the grade) and each card's form
+(``form.py``), and publishes when the published columns changed. Rows under the floor are published
 without a grade (``grade_reason`` set); a pool that failed the publish gate at fit time is published
 ungraded with ``model_not_validated``. Each row also carries ``base_model_validated`` (its pool's base model
 passed the publish gate) and ``grade_gate`` (``base_model`` or ``stuff_adjustment``: the check that allowed its grade).
@@ -30,6 +30,7 @@ from v2.players.bio import STARTER_SHARE
 from v2.players.model import ValueModel
 from v2.players.score import HEADSHOT
 from v2.prospects import adjust, dataset, events, features, identity, stuff, value
+from v2.prospects import form as prospect_form
 from v2.prospects.feeds import CACHE_DIR, STATSAPI, fetch_json
 from v2.prospects.model import POOLS, ProspectModel, load_latest_from_db, load_stuff_from_db
 from v2.prospects.publish import VALUE_COLUMNS, publish
@@ -250,6 +251,7 @@ def score(as_of: date, model: ProspectModel, stuff_model: stuff.StuffModel | Non
     out["level"] = out["top_level"]
     out["position_group"] = np.where(out["role"].eq("pit"),
                                      np.where(out["start_share"].fillna(0) >= STARTER_SHARE, "SP", "RP"), out["primary_pos"].fillna("DH"))
+    out["form"] = prospect_form.card_form(out, as_of).to_numpy()
     out["bats"] = out["player_id"].map(b["bats"])
     out["throws"] = out["player_id"].map(b["throws"])
     out["headshot_url"] = out["player_id"].map(lambda i: HEADSHOT.format(player_id=int(i)))
