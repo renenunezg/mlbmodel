@@ -119,6 +119,14 @@ jobs:
           PYTHONPATH: "."
         run: timeout --preserve-status 5m python -m v2.form --as-of "$(date -u +%F)"
 
+      # The site's MLB headshots come from ESPN's CDN by this map. Writes only changed rows.
+      - name: Publish the MLB-to-ESPN player id map
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PYTHONPATH: "."
+        run: timeout --preserve-status 5m python -m v2.espn_ids
+
       - name: Refresh prospect feeds for the scoring window (time-boxed, resumes across runs)
         continue-on-error: true
         env:
